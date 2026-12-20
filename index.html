@@ -100,6 +100,7 @@ select { background: var(--surface-2); border: 1px solid var(--line); border-rad
 .live { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px dashed var(--accent); border-radius: 8px; }
 .live span { font-weight: 600; }
 .live em { font-style: normal; color: var(--muted); font-weight: 400; font-size: 13px; margin-right: 6px; }
+#words-input { width: 100%; box-sizing: border-box; font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); resize: vertical; min-height: 72px; }
 .heard { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .heard li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 10px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
 .heard .ref { font-weight: 600; }
@@ -168,6 +169,13 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
           </select></div>
         <p id="qstate" class="hint">Word matching: starting&hellip;</p>
         <div id="transcript" class="transcript" aria-label="What was heard"><span class="none">The words you hear will appear here.</span></div>
+      </section>
+
+      <section class="panel" aria-labelledby="h-words">
+        <h2 id="h-words">Find by words</h2>
+        <textarea id="words-input" rows="3" aria-label="Words the preacher said" placeholder="Type or paste a few words the preacher said, for example: the Lord is my shepherd"></textarea>
+        <p id="words-msg" class="hint" hidden></p>
+        <ul id="words-results" class="heard"></ul>
       </section>
 
       <section class="panel" aria-labelledby="h-heard">
@@ -636,9 +644,68 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
     return best;
   }
 
+
+  // Typed search: rank the best few verses for any words, across every version
+  function rankOne(idx, words) {
+    var seen = {}, mass = new Map(), tri = new Map();
+    for (var i = 0; i < words.length; i++) {
+      var w = words[i];
+      if (seen[w]) continue;
+      seen[w] = 1;
+      var wid = idx.vocab.get(w);
+      if (wid === undefined || idx.idf[wid] < MIN_IDF) continue;
+      var lo = lowerBound(idx.wkeys, wid * SHIFT), hi = lowerBound(idx.wkeys, (wid + 1) * SHIFT);
+      if (hi - lo > 3000) continue;
+      for (var k = lo; k < hi; k++) {
+        var id = idx.wkeys[k] - wid * SHIFT;
+        mass.set(id, (mass.get(id) || 0) + idx.idf[wid]);
+      }
+    }
+    var tseen = {};
+    for (var j = 0; j + 2 < words.length; j++) {
+      var h = h3(words[j], words[j + 1], words[j + 2]);
+      if (tseen[h]) continue;
+      tseen[h] = 1;
+      var tlo = lowerBound(idx.keys, h * SHIFT), thi = lowerBound(idx.keys, (h + 1) * SHIFT);
+      if (!(thi - tlo) || thi - tlo > 120) continue;
+      for (var t = tlo; t < thi; t++) { var tid = idx.keys[t] - h * SHIFT; tri.set(tid, (tri.get(tid) || 0) + 1); }
+    }
+    var ids = new Set(mass.keys());
+    tri.forEach(function (v, id) { ids.add(id); });
+    var out = [];
+    ids.forEach(function (id) {
+      var m = mass.get(id) || 0, c = m ? m / idx.vmass[id] : 0;
+      out.push({ id: id, score: m * (0.4 + c) + 6 * (tri.get(id) || 0) });
+    });
+    out.sort(function (a, b) { return b.score - a.score; });
+    return out.slice(0, 8).map(function (o) {
+      var r = idx.vlist[o.id];
+      return { book: r[0], chapter: r[1], vStart: r[2], vEnd: r[2], score: o.score };
+    });
+  }
+  function findMany(indexes, rawWords, n) {
+    var words = tok(rawWords.join(' '));
+    if (!words.length) return [];
+    var merged = new Map();
+    for (var i = 0; i < indexes.length; i++) {
+      rankOne(indexes[i], words).forEach(function (r) {
+        var key = r.book + '|' + r.chapter + '|' + r.vStart, old = merged.get(key);
+        if (!old || r.score > old.score) merged.set(key, r);
+      });
+    }
+    var list = Array.from(merged.values()).sort(function (a, b) { return b.score - a.score; });
+    if (!list.length) return [];
+    var top = list[0].score;
+    return list.filter(function (r) { return r.score >= 1.5 && r.score >= top * 0.35; }).slice(0, n || 5).map(function (r) {
+      r.label = r.book + ' ' + r.chapter + ':' + r.vStart; r.quote = true; r.chapterOnly = false; r.strong = false;
+      return r;
+    });
+  }
+
   root.buildQuoteIndex = buildQuoteIndex;
+  root.findMany = findMany;
   root.findQuote = findQuote;
-  if (typeof module !== 'undefined' && module.exports) module.exports = { buildQuoteIndex: buildQuoteIndex, findQuote: findQuote };
+  if (typeof module !== 'undefined' && module.exports) module.exports = { buildQuoteIndex: buildQuoteIndex, findQuote: findQuote, findMany: findMany };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
 
 </script>
@@ -736,7 +803,7 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
     if (!el) return;
     var n = Object.keys(loadedVersions).filter(function (k) { return loadedVersions[k].qidx; }).length;
     var total = VERSIONS.length;
-    el.textContent = failed ? "Word matching could not start (build 11)." : (n ? "Word matching ready: " + n + " of " + total + " versions" + (n < total ? ", loading the rest\u2026" : "") + " (build 11)." : "Word matching: starting\u2026");
+    el.textContent = failed ? "Word matching could not start (build 12)." : (n ? "Word matching ready: " + n + " of " + total + " versions" + (n < total ? ", loading the rest\u2026" : "") + " (build 12)." : "Word matching: starting\u2026");
   }
   // Looks for a verse by its words, when the preacher quotes without giving the reference
   function quoteFrom(rawWords, level) {
@@ -950,6 +1017,39 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
     el.hidden = false;
   }
   $("live-show").addEventListener("click", function () { if (liveRef) { pushHeard(liveRef); show(liveRef); setLive(null); } });
+
+  /* find by words: the person types or pastes what was said */
+  var wordsTimer = null;
+  function runWordsSearch() {
+    var box = $("words-input"), list = $("words-results"), msg = $("words-msg");
+    var text = box.value.trim();
+    list.textContent = ""; msg.hidden = true;
+    if (!text || !V) return;
+    var found = [];
+    try { found = V.det.detect(text).filter(function (r) { return !r.chapterOnly; }); } catch (e) {}
+    var idxs = [];
+    Object.keys(loadedVersions).forEach(function (k) { if (loadedVersions[k].qidx) idxs.push(loadedVersions[k].qidx); });
+    var many = [];
+    if (idxs.length && !found.length) { try { many = findMany(idxs, text.split(/\s+/), 5); } catch (e) {} }
+    var seenKeys = {};
+    found.concat(many).forEach(function (r) {
+      var key = r.label; if (seenKeys[key]) return; seenKeys[key] = 1;
+      var ref = r;
+      try { ref = r.quote ? makeRef(r.book, r.chapter, r.vStart, r.vEnd) : r; if (r.quote) ref.quote = true; } catch (e) {}
+      var li = document.createElement("li");
+      var a = document.createElement("div"); a.className = "ref"; a.textContent = ref.label;
+      var b = document.createElement("div"); b.className = "snip"; try { b.textContent = snippet(ref); } catch (e) {}
+      var btn = document.createElement("button"); btn.type = "button"; btn.className = "btn small primary"; btn.textContent = "Show";
+      btn.addEventListener("click", function () { pushHeard(ref); show(ref); });
+      li.appendChild(a); li.appendChild(b); li.appendChild(btn);
+      list.appendChild(li);
+    });
+    if (!list.children.length) {
+      msg.textContent = idxs.length ? "No close match. Try a few more words, or different words." : "Still getting ready. Try again in a few seconds.";
+      msg.hidden = false;
+    }
+  }
+  $("words-input").addEventListener("input", function () { clearTimeout(wordsTimer); wordsTimer = setTimeout(runWordsSearch, 350); });
 
   /* transcript and detection */
   var matchLevel = 2;  // 1 normal, 2 loose, 3 very loose (loose guesses never show on screen by themselves)
