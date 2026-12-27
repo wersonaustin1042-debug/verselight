@@ -261,6 +261,7 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
   function tokenize(text) {
     return String(text)
       .toLowerCase()
+      .replace(/\blook(?=,?\s+chapter\b)/g, 'luke')
       .replace(/[:]/g, ' colon ')
       .replace(/[\-\u2013\u2014]/g, ' to ')
       .replace(/[^a-z0-9\s]/g, ' ')
@@ -1029,7 +1030,9 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
     ["The thief on the cross", "Luke", 23, 42, 43, "thief;cross paradise"],
     ["The empty tomb", "Luke", 24, 2, 6, "jesus;tomb grave;risen rose empty stone resurrection"],
     ["The road to Emmaus", "Luke", 24, 30, 32, "emmaus"],
-    ["Doubting Thomas", "John", 20, 27, 29, "thomas;doubt doubted doubting finger hands side"]
+    ["Doubting Thomas", "John", 20, 27, 29, "thomas;doubt doubted doubting finger hands side"],
+    ["Zechariah in the temple", "Luke", 1, 8, 11, "zechariah zacharias zachariah zachary zakaria;temple incense altar priest"],
+    ["Gabriel visits Mary", "Luke", 1, 26, 31, "mary;gabriel angel"]
   ].map(function (r) {
     return { name: r[0], book: r[1], chapter: r[2], v1: r[3], v2: r[4],
              groups: r[5].split(";").map(function (g) { var set = {}; words(g).forEach(function (w) { set[w] = 1; }); return set; }) };
@@ -1156,7 +1159,7 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
     if (!el) return;
     var n = Object.keys(loadedVersions).filter(function (k) { return loadedVersions[k].qidx; }).length;
     var total = VERSIONS.length;
-    el.textContent = failed ? "Word matching could not start (build 19)." : (n ? "Word matching ready: " + n + " of " + total + " versions" + (n < total ? ", loading the rest\u2026" : "") + " (build 19)." : "Word matching: starting\u2026");
+    el.textContent = failed ? "Word matching could not start (build 20)." : (n ? "Word matching ready: " + n + " of " + total + " versions" + (n < total ? ", loading the rest\u2026" : "") + " (build 20)." : "Word matching: starting\u2026");
   }
   // Looks for a verse by its words, when the preacher quotes without giving the reference
   function quoteFrom(rawWords, level) {
@@ -1191,7 +1194,7 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
     if (!ref || !ref.rest || ref.rest.length < 6) return null;
     var q = quoteScan(ref.rest, 1);
     if (!q || !q.strong) return null;
-    if (q.book === ref.book && q.chapter === ref.chapter && (ref.chapterOnly || (q.vStart >= ref.vStart && q.vStart <= ref.vEnd))) return null;
+    if (q.book === ref.book && q.chapter === ref.chapter && ((ref.chapterOnly && !q.story) || (q.vStart >= ref.vStart && q.vStart <= ref.vEnd))) return null;
     return q;
   }
   function payload() { return current ? { label: current.label, abbr: current.abbr, verses: current.verses } : null; }
@@ -1527,6 +1530,11 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
     if (named) context = { book: named.book, chapter: named.chapter };
     var ref = lastRef(found.filter(function (r) { return !r.chapterOnly; }));
     if (mode === "auto" && ref && (!ref.quote || ref.strong) && (!current || current.label !== ref.label) && !hold) show(ref);
+    var chap = lastRef(found);
+    if (mode === "auto" && !ref && chap && chap.chapterOnly && !hold && !(current && current.ref.book === chap.book && current.ref.chapter === chap.chapter)) {
+      show(chap);
+      tail = [];
+    }
     // a finished reference or quote is not reused when reading the next phrase
     if (found.some(function (r) { return !r.chapterOnly && (!r.quote || r.strong); })) tail = [];  // a weak guess keeps the words, so the rest of the quote can complete it
     setLive(null);
@@ -1641,7 +1649,8 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
 
   $("strict").addEventListener("change", function () { matchLevel = parseInt($("strict").value, 10) || 2; });
   Array.prototype.forEach.call(document.querySelectorAll('input[name="mode"]'), function (r) {
-    r.addEventListener("change", function () { mode = r.value; });
+    r.addEventListener("change", function () { mode = r.value; try { localStorage.setItem("vl-mode", mode); } catch (e) {} });
+    try { if (localStorage.getItem("vl-mode") === r.value) { r.checked = true; mode = r.value; } } catch (e) {}
   });
 
   /* Bible versions */
