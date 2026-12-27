@@ -670,6 +670,104 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
 
 </script>
 <script>
+// Paraphrase matching: compares the meaningful words and their order, so "the words of God will not return unto him void" still finds Isaiah 55:11.
+// createParaphraser() -> { add(bibleText, done), find(words) }
+(function (root) {
+  // words that change freely between translations and retellings
+  var STOP = {};
+  ("a an the and or but if so then that this these those there here of to unto into in on at by for from with without as is are was were be been being am do does did doth dost have has hath had " +
+   "he him his she her it its they them their we us our you your ye thee thou thy thine i me my mine who whom whose which what when where whereto whereunto why how " +
+   "shall will would should can could may might must let not no nor also even yet just very more most all any every each some one " +
+   "said say says saying unto upon out up down again now come came go went").split(" ").forEach(function (w) { STOP[w] = 1; });
+  // same idea, different word
+  var SAME = {};
+  ["god lord jehovah yahweh", "void empty nothing", "prosper succeed successful", "man men person mankind human", "lie lies lying liar false",
+   "speak speaks spoken spake speaketh spoke", "give gives gave given giveth", "send sends sent sendeth", "ask asks asked asketh",
+   "receive receives received receiveth", "seek seeks sought seeketh", "find finds found findeth", "child children son sons",
+   "fear afraid feared", "joy rejoice rejoicing glad", "strength strong strengthen strengtheneth strengthens", "heal healed healeth healing",
+   "bless blessed blessing blesseth", "love loved loves loveth charity", "believe believes believed believeth", "save saved saveth salvation",
+   "path paths way ways", "thing things", "word words"].forEach(function (g) {
+    var w = g.split(" "); w.forEach(function (x) { SAME[x] = w[0]; });
+  });
+  function stem(w) {
+    if (SAME[w]) return SAME[w];
+    var s = w.replace(/(eth|est|ing|ed|es|s)$/, "");
+    if (s.length < 3) s = w;
+    return SAME[s] || s.replace(/e$/, "");
+  }
+  function content(text) {
+    var out = [], w = String(text).toLowerCase().replace(/['\u2019]/g, "").split(/[^a-z]+/);
+    for (var i = 0; i < w.length; i++) if (w[i] && !STOP[w[i]]) out.push(stem(w[i]));
+    return out;
+  }
+  function createParaphraser() {
+    var verses = [], post = new Map();
+    // built a few hundred verses at a time so the page keeps listening
+    function add(text, done) {
+      var list = [];
+      Object.keys(text).forEach(function (book) {
+        text[book].forEach(function (ch, c) { ch.forEach(function (t, v) { if (t) list.push([book, c + 1, v + 1, t]); }); });
+      });
+      var at = 0;
+      (function chunk() {
+        for (var end = Math.min(at + 600, list.length); at < end; at++) {
+          var e = list[at], words = content(e[3]), id = verses.length;
+          verses.push({ book: e[0], chapter: e[1], verse: e[2], words: words });
+          new Set(words).forEach(function (w) { var p = post.get(w); if (p) p.push(id); else post.set(w, [id]); });
+        }
+        if (at < list.length) setTimeout(chunk, 0); else if (done) done();
+      })();
+    }
+    function weight(w) { var p = post.get(w); return p ? Math.log(verses.length / p.length) : 0; }
+    // heaviest run of words appearing in the same order in both
+    function align(spoken, verse, w) {
+      var row = [], i, j;
+      for (j = 0; j <= verse.length; j++) row.push({ s: 0, n: 0, first: -1, last: -1 });
+      for (i = 0; i < spoken.length; i++) {
+        var diag = row[0];
+        for (j = 1; j <= verse.length; j++) {
+          var up = row[j], best = up.s >= row[j - 1].s ? up : row[j - 1];
+          if (spoken[i] === verse[j - 1] && diag.s + w[i] > best.s) best = { s: diag.s + w[i], n: diag.n + 1, first: diag.first < 0 ? i : diag.first, last: i };
+          diag = up; row[j] = best;
+        }
+      }
+      return row[verse.length];
+    }
+    function find(rawWords) {
+      var spoken = content(rawWords.join(" ")).slice(-20);
+      if (spoken.length < 4) return null;
+      var w = spoken.map(weight), rough = new Map(), seen = {};
+      spoken.forEach(function (t, i) {
+        var p = post.get(t);
+        if (seen[t] || !p || p.length > 4000) return;
+        seen[t] = 1;
+        for (var k = 0; k < p.length; k++) rough.set(p[k], (rough.get(p[k]) || 0) + w[i]);
+      });
+      var cand = Array.from(rough).filter(function (x) { return x[1] >= 10; }).sort(function (a, b) { return b[1] - a[1]; }).slice(0, 400);
+      var best = null, second = 0;
+      cand.forEach(function (x) {
+        var v = verses[x[0]], a = align(spoken, v.words, w);
+        if (a.n < 4) return;
+        // words scattered over a long stretch of talk count for less
+        var score = a.s * Math.min(1, (a.n + 4) / (a.last - a.first + 1));
+        var same = best && best.v.book === v.book && best.v.chapter === v.chapter && best.v.verse === v.verse;
+        if (!best || score > best.score) { if (best && !same) second = best.score; best = { v: v, score: score, n: a.n }; }
+        else if (!same && score > second) second = score;
+      });
+      if (!best || best.score < 16) return null;
+      var v = best.v, sure = best.score >= STRONG.score && best.n >= STRONG.words && second <= best.score * STRONG.margin;
+      return { book: v.book, chapter: v.chapter, vStart: v.verse, vEnd: v.verse, hits: best.n, score: best.score, second: second, strong: sure,
+               cover: 0, ambiguous: !sure, chapterOnly: false, quote: true, label: v.book + " " + v.chapter + ":" + v.verse };
+    }
+    return { add: add, find: find };
+  }
+  var STRONG = { score: 21, words: 4, margin: 0.8 };
+  createParaphraser.STRONG = STRONG;
+  root.createParaphraser = createParaphraser;
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+
+</script>
+<script>
 (function () {
   "use strict";
   var $ = function (id) { return document.getElementById(id); };
@@ -757,6 +855,7 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
 
   var V = null;            // the Bible version in use: { id, abbr, name, text, det }
   var vcache = {};
+  var paraphraser = createParaphraser();
   var loadedVersions = {};
   function refreshQState(failed) {
     var el = document.getElementById("qstate");
@@ -770,7 +869,13 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
     var idxs = [];
     Object.keys(loadedVersions).forEach(function (k) { if (loadedVersions[k].qidx) idxs.push(loadedVersions[k].qidx); });
     if (!idxs.length) return null;
-    try { return findQuote(idxs, rawWords, level || 1); } catch (e) { return null; }
+    try {
+      var m = findQuote(idxs, rawWords, level || 1);
+      if (m && m.strong) return m;
+      // not the Bible's own wording: try matching what was meant
+      var p = paraphraser.find(rawWords);
+      return p && (p.strong || !m) ? p : m;
+    } catch (e) { return null; }
   }
   // Fast speakers give long unbroken stretches: look at it in overlapping windows and keep the latest match
   function quoteScan(words, level) {
@@ -818,6 +923,7 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
         try { ver.qidx = buildQuoteIndex(d.text); refreshQState(false); } catch (e) { ver.qidx = null; refreshQState(true); }
       }, 60);
       loadedVersions[id] = ver;
+      setTimeout(function () { paraphraser.add(d.text); }, 200);
       return ver;
     });
     vcache[id] = p;
@@ -1043,7 +1149,7 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
     var ref = lastRef(found.filter(function (r) { return !r.chapterOnly; }));
     if (mode === "auto" && ref && (!ref.quote || ref.strong) && (!current || current.label !== ref.label)) show(ref);
     // a finished reference or quote is not reused when reading the next phrase
-    if (found.some(function (r) { return !r.chapterOnly; })) tail = [];
+    if (found.some(function (r) { return !r.chapterOnly && (!r.quote || r.strong); })) tail = [];  // a weak guess keeps the words, so the rest of the quote can complete it
     setLive(null);
     drawTranscript();
   }
