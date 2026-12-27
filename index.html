@@ -171,6 +171,16 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
         <div id="transcript" class="transcript" aria-label="What was heard"><span class="none">The words you hear will appear here.</span></div>
       </section>
 
+      <section class="panel" aria-labelledby="h-obs">
+        <h2 id="h-obs">OBS</h2>
+        <form id="obs-form" style="display:flex;gap:8px">
+          <input id="obs-pw" type="password" placeholder="OBS WebSocket password" aria-label="OBS WebSocket password" style="flex:1;min-width:0">
+          <button class="btn" type="submit">Connect to OBS</button>
+        </form>
+        <p id="obs-status" class="hint">Sends each verse to the Verselight overlay inside OBS, on this computer.</p>
+        <p class="hint">In OBS: Browser Source <code class="obs-url" data-file="obs.html"></code> and Custom Browser Dock <code class="obs-url" data-file="dock.html"></code></p>
+      </section>
+
       <section class="panel" aria-labelledby="h-words">
         <h2 id="h-words">Find by words</h2>
         <textarea id="words-input" rows="3" aria-label="Words the preacher said" placeholder="Type or paste a few words the preacher said, for example: the Lord is my shepherd"></textarea>
@@ -1050,6 +1060,7 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
 })(typeof globalThis !== 'undefined' ? globalThis : this);
 
 </script>
+<script src="obs-link.js"></script>
 <script>
 (function () {
   "use strict";
@@ -1145,7 +1156,7 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
     if (!el) return;
     var n = Object.keys(loadedVersions).filter(function (k) { return loadedVersions[k].qidx; }).length;
     var total = VERSIONS.length;
-    el.textContent = failed ? "Word matching could not start (build 18)." : (n ? "Word matching ready: " + n + " of " + total + " versions" + (n < total ? ", loading the rest\u2026" : "") + " (build 18)." : "Word matching: starting\u2026");
+    el.textContent = failed ? "Word matching could not start (build 19)." : (n ? "Word matching ready: " + n + " of " + total + " versions" + (n < total ? ", loading the rest\u2026" : "") + " (build 19)." : "Word matching: starting\u2026");
   }
   // Looks for a verse by its words, when the preacher quotes without giving the reference
   function quoteFrom(rawWords, level) {
@@ -1220,11 +1231,60 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
     msg.id = Date.now() + "-" + Math.random().toString(36).slice(2);
     try { if (chan) chan.postMessage(msg); } catch (e) {}
     try { if (projWin && !projWin.closed) projWin.postMessage({ verselight: msg }, "*"); } catch (e) {}
+    obsSync();
   }
   function sendState() {
     if (current) send({ type: "show", payload: payload(), scale: scale });
     if (blanked) send({ type: "blank", on: true });
   }
+  /* OBS: the overlay shows the verse, the dock sends typed requests back here */
+  var obs = null, hold = false;
+  function obsSync() {
+    if (!obs) return;
+    var p = payload();
+    obs.overlay(p && !blanked ? { label: p.label, abbr: p.abbr, verses: p.verses } : { hidden: true });
+    obs.broadcast({ vl: "state", label: p ? p.label : "", blanked: blanked, hold: hold });
+  }
+  function obsTyped(text) {
+    var named = V.det.detect(text, context);
+    if (named.length) { var r = named[named.length - 1]; pushHeard(r); show(r); obs.broadcast({ vl: "results", msg: "", list: [] }); return; }
+    var words = text.split(/\s+/), list = [], seen = {}, idxs = [];
+    Object.keys(loadedVersions).forEach(function (k) { if (loadedVersions[k].qidx) idxs.push(loadedVersions[k].qidx); });
+    var best = quoteFrom(words, 1);
+    var all = best && best.strong ? [best] : [];
+    try { all = all.concat(findMany(idxs, words, 5)); } catch (e) {}
+    all.forEach(function (m) {
+      var ref = makeRef(m.book, m.chapter, m.vStart, m.vEnd);
+      if (seen[ref.label]) return;
+      seen[ref.label] = 1;
+      list.push({ label: ref.label, snip: snippet(ref).slice(0, 110), ref: ref });
+    });
+    obs.broadcast({ vl: "results", msg: list.length ? "" : "No match. Try a reference, or other words.", list: list.slice(0, 6) });
+  }
+  function obsCommand(m) {
+    if (!m || m.vl !== "cmd" || !V) return;
+    if (m.do === "type") obsTyped(String(m.text));
+    else if (m.do === "show" && m.ref && V.text[m.ref.book]) { pushHeard(m.ref); show(clampRef(m.ref)); }
+    else if (m.do === "prev") step(-1);
+    else if (m.do === "next") step(1);
+    else if (m.do === "blank") $("btn-blank").click();
+    else if (m.do === "hold") hold = !hold;
+    obsSync();
+  }
+  function obsConnect(password) {
+    if (obs) obs.close();
+    obs = window.obsLink({
+      password: password,
+      onStatus: function (text, ok) { $("obs-status").textContent = text; if (ok) { try { localStorage.setItem("vl-obs-pw", password); } catch (e) {} } },
+      onReady: function () { setTimeout(obsSync, 100); },
+      onMessage: obsCommand
+    });
+  }
+  $("obs-form").addEventListener("submit", function (e) { e.preventDefault(); obsConnect($("obs-pw").value); });
+  Array.prototype.forEach.call(document.querySelectorAll(".obs-url"), function (el) { el.textContent = new URL(el.getAttribute("data-file"), location.href.split("#")[0]).href; });
+  try { var saved = localStorage.getItem("vl-obs-pw"); if (saved) { $("obs-pw").value = saved; setTimeout(function () { obsConnect(saved); }, 0); } } catch (e) {}
+  // resent every few seconds so an overlay or panel opened later catches up
+  setInterval(obsSync, 3000);
   function onHello(d) { if (d && d.type === "hello") sendState(); }
   if (chan) chan.onmessage = function (e) { onHello(e.data); };
   window.addEventListener("message", function (e) { if (e.data && e.data.verselight) onHello(e.data.verselight); });
@@ -1442,7 +1502,7 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
         stableLabel = ref.label;
         clearTimeout(stableTimer);
         stableTimer = setTimeout(function () {
-          if (!current || current.label !== ref.label) { pushHeard(ref); show(ref); }
+          if (!current || current.label !== ref.label) { pushHeard(ref); if (!hold) show(ref); }
           setLive(null);
         }, /\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|and|verse|to)\W*$/i.test(partialText) ? 900 : 250);
       }
@@ -1466,7 +1526,7 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
     var named = lastRef(found.filter(function (r) { return !r.quote; }));
     if (named) context = { book: named.book, chapter: named.chapter };
     var ref = lastRef(found.filter(function (r) { return !r.chapterOnly; }));
-    if (mode === "auto" && ref && (!ref.quote || ref.strong) && (!current || current.label !== ref.label)) show(ref);
+    if (mode === "auto" && ref && (!ref.quote || ref.strong) && (!current || current.label !== ref.label) && !hold) show(ref);
     // a finished reference or quote is not reused when reading the next phrase
     if (found.some(function (r) { return !r.chapterOnly && (!r.quote || r.strong); })) tail = [];  // a weak guess keeps the words, so the rest of the quote can complete it
     setLive(null);

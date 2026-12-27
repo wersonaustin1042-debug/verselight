@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Verselight panel</title>
+<style>
+body{margin:0;padding:10px;font:14px Arial,sans-serif;background:#1e1f26;color:#eee}
+input,button{font:inherit;border-radius:6px;border:1px solid #4a4c58;padding:7px 10px;background:#2b2d36;color:#eee}
+button{cursor:pointer}button[aria-pressed=true]{background:#e8b54a;color:#111}
+form,.row{display:flex;gap:6px;margin-bottom:8px}input{flex:1;min-width:0}[hidden]{display:none!important}
+.row button{flex:1}#status,.hint{color:#aaa;font-size:12px;margin:0 0 8px}
+#now{font-weight:bold;color:#e8b54a;margin:0 0 8px;min-height:1.2em}
+ul{list-style:none;margin:0;padding:0}li{border-top:1px solid #3a3c46;padding:8px 0;display:flex;gap:8px;align-items:center}
+li div{flex:1;min-width:0}li small{display:block;color:#bbb}
+</style></head>
+<body>
+<p id="status" role="status">Enter the OBS WebSocket password.</p>
+<form id="login"><input id="pw" type="password" placeholder="OBS WebSocket password" aria-label="OBS WebSocket password"><button>Connect</button></form>
+<p id="now"></p>
+<form id="type"><input id="q" placeholder="John 3:16, or a few words" aria-label="Reference or words"><button>Show</button></form>
+<div class="row"><button id="prev" type="button">Previous</button><button id="next" type="button">Next</button></div>
+<div class="row"><button id="blank" type="button" aria-pressed="false">Blank</button><button id="hold" type="button" aria-pressed="false">Hold</button></div>
+<p class="hint" id="msg"></p>
+<ul id="results"></ul>
+<script src="obs-link.js"></script>
+<script>
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var link = null, connected = false, seen = 0, port = +(new URLSearchParams(location.search).get("port")) || 4455;
+  function store(v) { try { if (v === undefined) return localStorage.getItem("vl-obs-pw") || ""; localStorage.setItem("vl-obs-pw", v); } catch (e) { return ""; } }
+  function cmd(o) { if (link) { o.vl = "cmd"; link.broadcast(o); } }
+  function results(list) {
+    $("results").textContent = "";
+    (list || []).forEach(function (r) {
+      var li = document.createElement("li"), d = document.createElement("div"), s = document.createElement("small"), b = document.createElement("button");
+      d.textContent = r.label; s.textContent = r.snip; d.appendChild(s); b.type = "button"; b.textContent = "Show";
+      b.addEventListener("click", function () { cmd({ do: "show", ref: r.ref }); });
+      li.appendChild(d); li.appendChild(b); $("results").appendChild(li);
+    });
+  }
+  function connect(pw) {
+    if (link) link.close();
+    link = window.obsLink({
+      password: pw, port: port,
+      onStatus: function (t, ok) { connected = ok; $("status").textContent = t; $("login").hidden = ok; },
+      onReady: function () { store(pw); cmd({ do: "state" }); },
+      onMessage: function (m) {
+        if (m.vl === "state") {
+          seen = Date.now();
+          $("now").textContent = m.label ? "On screen: " + m.label + (m.blanked ? " (blanked)" : "") : "Nothing on screen";
+          $("blank").setAttribute("aria-pressed", m.blanked); $("hold").setAttribute("aria-pressed", m.hold);
+        } else if (m.vl === "results") { $("msg").textContent = m.msg || ""; results(m.list); }
+      }
+    });
+  }
+  // the panel only sends requests; the Verselight page in Chrome does the work
+  setInterval(function () { if (connected && Date.now() - seen > 8000) $("now").textContent = "Waiting for Verselight in Chrome. Open it and connect it to OBS."; }, 4000);
+  $("login").addEventListener("submit", function (e) { e.preventDefault(); connect($("pw").value); });
+  $("type").addEventListener("submit", function (e) { e.preventDefault(); var v = $("q").value.trim(); if (v) { cmd({ do: "type", text: v }); $("q").select(); } });
+  $("prev").addEventListener("click", function () { cmd({ do: "prev" }); });
+  $("next").addEventListener("click", function () { cmd({ do: "next" }); });
+  $("blank").addEventListener("click", function () { cmd({ do: "blank" }); });
+  $("hold").addEventListener("click", function () { cmd({ do: "hold" }); });
+  if (store()) { $("pw").value = store(); connect(store()); }
+})();
+</script></body></html>
