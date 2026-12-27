@@ -686,7 +686,7 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
    "receive receives received receiveth", "seek seeks sought seeketh", "find finds found findeth", "child children son sons",
    "fear afraid feared", "joy rejoice rejoicing glad", "strength strong strengthen strengtheneth strengthens", "heal healed healeth healing",
    "bless blessed blessing blesseth", "love loved loves loveth charity", "believe believes believed believeth", "save saved saveth salvation",
-   "path paths way ways", "thing things", "word words"].forEach(function (g) {
+   "path paths way ways", "thing things", "word words", "lean depend depends rely", "plan plans thought thoughts", "worry anxious careful", "supply provide provides", "forgive forgiven forgiveth pardon", "weary tired", "renew renewed", "overcome overcomer conqueror conquerors", "steal stolen", "free freedom", "help helper"].forEach(function (g) {
     var w = g.split(" "); w.forEach(function (x) { SAME[x] = w[0]; });
   });
   function stem(w) {
@@ -699,6 +699,68 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
     var out = [], w = String(text).toLowerCase().replace(/['\u2019]/g, "").split(/[^a-z]+/);
     for (var i = 0; i < w.length; i++) if (w[i] && !STOP[w[i]]) out.push(stem(w[i]));
     return out;
+  }
+  // sayings preachers often reword: all the listed key words, close together and in order, is a sure match
+  var SAYINGS = [
+    ["ask receive seek find knock", "Matthew", 7, 7],
+    ["seek first kingdom god", "Matthew", 6, 33],
+    ["come tired heavy rest", "Matthew", 11, 28],
+    ["beginning god made heaven earth", "Genesis", 1, 1],
+    ["beginning god created heaven earth", "Genesis", 1, 1],
+    ["god shepherd lack", "Psalms", 23, 1],
+    ["god shepherd want", "Psalms", 23, 1],
+    ["honour father mother", "Exodus", 20, 12],
+    ["trust god whole heart", "Proverbs", 3, 5],
+    ["lean not own understanding", "Proverbs", 3, 5],
+    ["do all things through christ strengthens", "Philippians", 4, 13],
+    ["no weapon formed against prosper", "Isaiah", 54, 17],
+    ["god is not man should lie", "Numbers", 23, 19],
+    ["word not return void", "Isaiah", 55, 11],
+    ["all things work together good", "Romans", 8, 28],
+    ["know plans have for you", "Jeremiah", 29, 11],
+    ["thoughts of peace not evil expected end", "Jeremiah", 29, 11],
+    ["seek first kingdom god righteousness", "Matthew", 6, 33],
+    ["ask given seek find knock opened", "Matthew", 7, 7],
+    ["come all who labour heavy laden rest", "Matthew", 11, 28],
+    ["wait upon lord renew strength", "Isaiah", 40, 31],
+    ["god not given spirit of fear", "2 Timothy", 1, 7],
+    ["faith substance things hoped evidence not seen", "Hebrews", 11, 1],
+    ["without faith impossible please god", "Hebrews", 11, 6],
+    ["faith comes hearing word god", "Romans", 10, 17],
+    ["wages sin death gift god eternal life", "Romans", 6, 23],
+    ["all sinned fallen short glory god", "Romans", 3, 23],
+    ["if god for us who against us", "Romans", 8, 31],
+    ["more than conquerors", "Romans", 8, 37],
+    ["god supply all need riches glory", "Philippians", 4, 19],
+    ["cast cares upon him cares for you", "1 Peter", 5, 7],
+    ["by stripes healed", "Isaiah", 53, 5],
+    ["train up child way should go", "Proverbs", 22, 6],
+    ["death life power tongue", "Proverbs", 18, 21],
+    ["people perish lack knowledge", "Hosea", 4, 6],
+    ["where no vision people perish", "Proverbs", 29, 18],
+    ["joy lord strength", "Nehemiah", 8, 10],
+    ["greater he in you than he in world", "1 John", 4, 4],
+    ["resist devil flee", "James", 4, 7],
+    ["faith without works dead", "James", 2, 26],
+    ["way truth life no man comes father", "John", 14, 6],
+    ["weeping endure night joy comes morning", "Psalms", 30, 5],
+    ["touch not anointed", "Psalms", 105, 15],
+    ["be still know god", "Psalms", 46, 10],
+    ["new creature old things passed away", "2 Corinthians", 5, 17],
+    ["walk by faith not sight", "2 Corinthians", 5, 7]
+  ].map(function (r) { return { words: content(r[0]), book: r[1], chapter: r[2], verse: r[3] }; });
+  function saying(spoken) {
+    var found = null, at = -1;
+    SAYINGS.forEach(function (s) {
+      for (var start = 0; start < spoken.length; start++) {
+        if (spoken[start] !== s.words[0]) continue;
+        var i = start, k = 0;
+        for (; i < spoken.length && i - start < s.words.length + 3; i++) if (spoken[i] === s.words[k]) k++;
+        if (k === s.words.length && i > at) { found = s; at = i; }   // the latest one spoken wins
+      }
+    });
+    return found && { book: found.book, chapter: found.chapter, vStart: found.verse, vEnd: found.verse, hits: found.words.length, strong: true,
+      cover: 0, ambiguous: false, chapterOnly: false, quote: true, label: found.book + " " + found.chapter + ":" + found.verse };
   }
   function createParaphraser() {
     var verses = [], post = new Map();
@@ -735,6 +797,8 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
     }
     function find(rawWords) {
       var spoken = content(rawWords.join(" ")).slice(-20);
+      var known = saying(spoken);
+      if (known) return known;
       if (spoken.length < 4) return null;
       var w = spoken.map(weight), rough = new Map(), seen = {};
       spoken.forEach(function (t, i) {
@@ -755,7 +819,8 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
         else if (!same && score > second) second = score;
       });
       if (!best || best.score < 16) return null;
-      var v = best.v, sure = best.score >= STRONG.score && best.n >= STRONG.words && second <= best.score * STRONG.margin;
+      var v = best.v, sure = (best.score >= STRONG.score && best.n >= STRONG.words && second <= best.score * STRONG.margin) ||
+                (best.score >= 19 && best.n >= 5 && second <= best.score * 0.5);
       return { book: v.book, chapter: v.chapter, vStart: v.verse, vEnd: v.verse, hits: best.n, score: best.score, second: second, strong: sure,
                cover: 0, ambiguous: !sure, chapterOnly: false, quote: true, label: v.book + " " + v.chapter + ":" + v.verse };
     }
