@@ -247,6 +247,9 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
   const VERSE_KW = new Set(['verse', 'verses', 'versus', 'vs', 'colon']);
   const RANGE_KW = new Set(['to', 'through', 'thru', 'until']);
   const isNum = (t) => t !== undefined && /^\d+$/.test(t);
+  // words preachers put between the chapter and "verse": "chapter 6 and then from verse 33"
+  const FILLER = new Set(['and', 'then', 'from', 'the', 'at', 'in', 'reading', 'starting']);
+  const skipNumberWord = (tokens, j) => (tokens[j] === 'number' ? j + 1 : j);
 
   function tokenize(text) {
     return String(text)
@@ -351,7 +354,7 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
       if (chapterKw) j++;
       if (!chapterKw && single && VERSE_KW.has(tokens[j])) {
         chapter = 1;
-        v = readVerseAndRange(tokens, j + 1);
+        v = readVerseAndRange(tokens, skipNumberWord(tokens, j + 1));
         if (!v) return null;
       } else {
         if (!isNum(tokens[j])) return null;
@@ -362,7 +365,9 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
           v = readVerseAndRange(tokens, j - 1);
         } else {
           chapter = n;
-          if (VERSE_KW.has(tokens[j])) v = readVerseAndRange(tokens, j + 1);
+          let k = j;
+          while (k - j < 3 && FILLER.has(tokens[k])) k++;
+          if (VERSE_KW.has(tokens[k])) v = readVerseAndRange(tokens, skipNumberWord(tokens, k + 1));
           else if (isNum(tokens[j])) v = readVerseAndRange(tokens, j);
           else v = null;
         }
@@ -379,7 +384,9 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
       return { book, chapter, vStart: v.vStart, vEnd, chapterOnly: false, next: v.next, label };
     }
 
-    function detect(input) {
+    // context = { book, chapter } last mentioned, so "verse 5" or "chapter 9 verse 1" alone still works
+    function detect(input, context) {
+      let ctx = context && text[context.book] ? context : null;
       const tokens = convertNumbers(tokenize(input));
       const found = [];
       let p = 0;
@@ -389,11 +396,30 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
           const r = parseAfterBook(tokens, p + m.len, m.book);
           if (r) {
             found.push({ book: r.book, chapter: r.chapter, vStart: r.vStart, vEnd: r.vEnd, chapterOnly: r.chapterOnly, label: r.label });
+            ctx = { book: r.book, chapter: r.chapter };
             p = r.next;
             continue;
           }
           p += m.len;
           continue;
+        }
+        if (ctx) {
+          let r = null;
+          if (tokens[p] === 'chapter') {
+            r = parseAfterBook(tokens, p, ctx.book);
+            if (r && r.chapterOnly) r = null;
+          } else if ((tokens[p] === 'verse' || tokens[p] === 'verses') && ctx.chapter <= text[ctx.book].length) {
+            const k = skipNumberWord(tokens, p + 1);
+            if (isNum(tokens[k])) r = parseAfterBook(tokens.slice(0, p).concat(String(ctx.chapter), 'verse', tokens.slice(k)), p, ctx.book);
+            // the rebuilt list is shifted, so move on in the original one
+            if (r) r.next = k + 1;
+          }
+          if (r) {
+            found.push({ book: r.book, chapter: r.chapter, vStart: r.vStart, vEnd: r.vEnd, chapterOnly: r.chapterOnly, label: r.label });
+            ctx = { book: r.book, chapter: r.chapter };
+            p = r.next;
+            continue;
+          }
         }
         p++;
       }
@@ -803,7 +829,7 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
     if (!el) return;
     var n = Object.keys(loadedVersions).filter(function (k) { return loadedVersions[k].qidx; }).length;
     var total = VERSIONS.length;
-    el.textContent = failed ? "Word matching could not start (build 12)." : (n ? "Word matching ready: " + n + " of " + total + " versions" + (n < total ? ", loading the rest\u2026" : "") + " (build 12)." : "Word matching: starting\u2026");
+    el.textContent = failed ? "Word matching could not start (build 13)." : (n ? "Word matching ready: " + n + " of " + total + " versions" + (n < total ? ", loading the rest\u2026" : "") + " (build 13)." : "Word matching: starting\u2026");
   }
   // Looks for a verse by its words, when the preacher quotes without giving the reference
   function quoteFrom(rawWords, level) {
@@ -888,6 +914,7 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
     if (!V) return;
     var r = makeRef(ref.book, ref.chapter, ref.vStart, ref.chapterOnly ? ref.vStart : ref.vEnd);
     current = { ref: r, label: r.label, abbr: V.abbr, verses: versesOf(r) };
+    context = { book: r.book, chapter: r.chapter };
     blanked = false;
     $("btn-blank").setAttribute("aria-pressed", "false");
     redraw();
@@ -1065,13 +1092,14 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
     box.scrollTop = box.scrollHeight;
   }
   var stableLabel = null, stableTimer = null;
+  var context = null;  // last book and chapter mentioned or shown
   function lastRef(list) { return list.length ? list[list.length - 1] : null; }
   function handlePartial(text) {
     partialText = (text || "").trim();
     drawTranscript();
     if (!partialText || !V) { setLive(null); return; }
     var spoken = partialText.split(/\s+/);
-    var ref = lastRef(V.det.detect(tail.slice(-10).concat(spoken).join(" ")));
+    var ref = lastRef(V.det.detect(tail.slice(-10).concat(spoken).join(" "), context));
     if (!ref) ref = quoteScan(tail.slice(-30).concat(spoken), 1);
     setLive(ref);
     if (mode === "auto" && ref && !ref.chapterOnly && (!ref.quote || ref.strong)) {
@@ -1093,11 +1121,13 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
     while (finals.join(" ").length > 700) finals.shift();
     partialText = "";
     var words = text.split(/\s+/);
-    var found = V ? V.det.detect(tail.slice(-10).concat(words).join(" ")) : [];
+    var found = V ? V.det.detect(tail.slice(-10).concat(words).join(" "), context) : [];
     var quoted = null;
     if (V && !found.length) { quoted = quoteScan(tail.slice(-30).concat(words), matchLevel); if (quoted) found = [quoted]; }
     tail = tail.concat(words).slice(-30);
     found.forEach(pushHeard);
+    var named = lastRef(found.filter(function (r) { return !r.quote; }));
+    if (named) context = { book: named.book, chapter: named.chapter };
     var ref = lastRef(found.filter(function (r) { return !r.chapterOnly; }));
     if (mode === "auto" && ref && (!ref.quote || ref.strong) && (!current || current.label !== ref.label)) show(ref);
     // a finished reference or quote is not reused when reading the next phrase
