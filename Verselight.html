@@ -388,7 +388,7 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
         if (m) {
           const r = parseAfterBook(tokens, p + m.len, m.book);
           if (r) {
-            found.push({ book: r.book, chapter: r.chapter, vStart: r.vStart, vEnd: r.vEnd, chapterOnly: r.chapterOnly, label: r.label });
+            found.push({ book: r.book, chapter: r.chapter, vStart: r.vStart, vEnd: r.vEnd, chapterOnly: r.chapterOnly, label: r.label, rest: tokens.slice(r.next) });
             ctx = { book: r.book, chapter: r.chapter };
             p = r.next;
             continue;
@@ -408,7 +408,7 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
             if (r) r.next = k + 1;
           }
           if (r) {
-            found.push({ book: r.book, chapter: r.chapter, vStart: r.vStart, vEnd: r.vEnd, chapterOnly: r.chapterOnly, label: r.label });
+            found.push({ book: r.book, chapter: r.chapter, vStart: r.vStart, vEnd: r.vEnd, chapterOnly: r.chapterOnly, label: r.label, rest: tokens.slice(r.next) });
             ctx = { book: r.book, chapter: r.chapter };
             p = r.next;
             continue;
@@ -607,7 +607,7 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
       best.label = best.book + ' ' + best.chapter + ':' + best.vStart;
       return best;
     }
-    best.strong = !best.ambiguous && ((best.hits >= 6 && best.cover >= 0.7) || best.hits >= 8 || (best.hits >= 5 && best.precision >= 0.8 && best.cover >= 0.3) || (best.hits >= 4 && best.cover >= 0.5));
+    best.strong = !best.ambiguous && ((best.hits >= 6 && best.cover >= 0.7) || best.hits >= 8 || (best.hits >= 5 && best.precision >= 0.8) || (best.hits >= 4 && best.cover >= 0.5));
     best.chapterOnly = false;
     best.quote = true;
     best.label = best.book + ' ' + best.chapter + ':' + best.vStart;
@@ -784,6 +784,14 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
     }
     return last;
   }
+  // a verse quoted after the last named reference (and not simply that reference being read out)
+  function quotedAfter(ref) {
+    if (!ref || !ref.rest || ref.rest.length < 6) return null;
+    var q = quoteScan(ref.rest, 1);
+    if (!q || !q.strong) return null;
+    if (q.book === ref.book && q.chapter === ref.chapter && (ref.chapterOnly || (q.vStart >= ref.vStart && q.vStart <= ref.vEnd))) return null;
+    return q;
+  }
   function payload() { return current ? { label: current.label, abbr: current.abbr, verses: current.verses } : null; }
   function versesOf(r) {
     return V.det.verses(r).map(function (v) { return { n: v.n, text: v.text || "This verse is not included in this version." }; });
@@ -848,7 +856,7 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
     if (!V) return;
     var r = makeRef(ref.book, ref.chapter, ref.vStart, ref.chapterOnly ? ref.vStart : ref.vEnd);
     current = { ref: r, label: r.label, abbr: V.abbr, verses: versesOf(r) };
-    context = { book: r.book, chapter: r.chapter };
+    if (!ref.quote) context = { book: r.book, chapter: r.chapter };  // a passing quote does not move the main passage
     blanked = false;
     $("btn-blank").setAttribute("aria-pressed", "false");
     redraw();
@@ -1002,6 +1010,7 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
     var spoken = partialText.split(/\s+/);
     var ref = lastRef(V.det.detect(tail.slice(-10).concat(spoken).join(" "), context));
     if (!ref) ref = quoteScan(tail.slice(-30).concat(spoken), 1);
+    else ref = quotedAfter(ref) || ref;
     setLive(ref);
     if (mode === "auto" && ref && !ref.chapterOnly && (!ref.quote || ref.strong)) {
       if (ref.label !== stableLabel) {
@@ -1010,7 +1019,7 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
         stableTimer = setTimeout(function () {
           if (!current || current.label !== ref.label) { pushHeard(ref); show(ref); }
           setLive(null);
-        }, 1100);
+        }, /\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|and|verse|to)\W*$/i.test(partialText) ? 900 : 250);
       }
     }
   }
@@ -1025,6 +1034,8 @@ body.projector { padding: 0; background: var(--screen-bg); height: 100%; overflo
     var found = V ? V.det.detect(tail.slice(-10).concat(words).join(" "), context) : [];
     var quoted = null;
     if (V && !found.length) { quoted = quoteScan(tail.slice(-30).concat(words), matchLevel); if (quoted) found = [quoted]; }
+    var later = quotedAfter(lastRef(found));
+    if (later) found = found.concat([later]);
     tail = tail.concat(words).slice(-30);
     found.forEach(pushHeard);
     var named = lastRef(found.filter(function (r) { return !r.quote; }));
